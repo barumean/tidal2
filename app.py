@@ -13,6 +13,21 @@ from src.config import STATIONS
 from src.api_client import fetch_year
 from src.analyzer import clean_tide, hours_above_threshold, overview_table, monthly_climatology
 
+
+def _get_default_api_key() -> str:
+    """Read API key from st.secrets (Streamlit Cloud) or .env (local)."""
+    try:
+        return st.secrets.get("TIDAL_API_KEY", os.getenv("TIDAL_API_KEY", ""))
+    except Exception:
+        return os.getenv("TIDAL_API_KEY", "")
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def _cached_fetch(obs_code: str, year: int, api_key: str) -> pd.DataFrame:
+    """Fetch + clean tidal data, cached in memory for the session."""
+    df_raw = fetch_year(obs_code, year, api_key)
+    return clean_tide(df_raw)
+
 st.set_page_config(page_title="조위 분석", page_icon="🌊", layout="wide")
 st.title("🌊 조위관측소 연간 조위 분석")
 
@@ -164,9 +179,9 @@ with st.sidebar:
 
     api_key = st.text_input(
         "API 키 (공공데이터포털)",
-        value=os.getenv("TIDAL_API_KEY", ""),
+        value=_get_default_api_key(),
         type="password",
-        help=".env 파일의 TIDAL_API_KEY 또는 직접 입력",
+        help="Streamlit Cloud 배포 시 Secrets에 TIDAL_API_KEY 등록",
     )
 
     station_options = [f"{name} ({code})" for code, name in STATIONS.items()]
@@ -194,26 +209,16 @@ if fetch_btn:
     if not api_key:
         st.error("API 키를 입력해 주세요.")
     else:
-        progress_bar = st.sidebar.progress(0, text="수집 중...")
-        status_text = st.sidebar.empty()
-
-        def on_progress(done: int, total: int) -> None:
-            pct = done / total
-            progress_bar.progress(pct, text=f"수집 중... {done}/{total}일")
-            status_text.text(f"{done}/{total}일 완료")
-
-        with st.spinner(f"{selected_name} {year}년 데이터 수집 중..."):
+        with st.spinner(f"{selected_name} {year}년 데이터 수집 중... (최대 수 분 소요)"):
             try:
-                df_raw = fetch_year(selected_code, year, api_key, progress_cb=on_progress)
-                df_clean = clean_tide(df_raw)
+                df_clean = _cached_fetch(selected_code, year, api_key)
                 st.session_state["df"] = df_clean
                 st.session_state["meta"] = {
                     "station": selected_name,
                     "code": selected_code,
                     "year": year,
                 }
-                progress_bar.progress(1.0, text="완료!")
-                status_text.text(f"총 {len(df_clean):,}개 레코드 로드")
+                st.sidebar.success(f"총 {len(df_clean):,}개 레코드 로드 완료")
             except Exception as exc:
                 st.error(f"데이터 수집 오류: {exc}")
 
